@@ -4,20 +4,27 @@
   POST /api/kirocrew/ticket   a one-time ticket for the frame: only for the dashboard owner, through the API proxy
   GET  /kirocrew/enter        the frame redeems the ticket for a session cookie, takes Kiro Crew's theme, and goes on
                               to the dashboard
+  GET  /api/ui/<path>         the dashboard itself, for a Kiro Crew reached through a remote front door (a tunnel, a
+                              relay, a published address such as CloudFront), which has no app origin to frame: the
+                              app's page frames /apps/agent-factory/api/ui instead, and the gateway signs every request
+                              the frame makes as the owner's. Owner only
   POST /api/agent-tools       an agent's call of one of the agentTools app.json declares, relayed by the gateway
 """
 from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 
-from .. import auth
+from .. import auth, webindex
 from ..core import Core
 from . import edge, tools
 
+PROXY_API = "/apps/agent-factory"        # what the browser puts in front of /api/<path> to reach it through the proxy
+PROXY_UI = PROXY_API + "/api/ui"         # where the dashboard is, through the proxy
 SIGN_IN_MESSAGE = "agent-factory:signin"   # asks the app's page for a fresh ticket (ui/src/App.tsx)
 
 _ENTER = """<!doctype html>
@@ -50,7 +57,7 @@ def safe_next(path: str) -> str:
     return path if ok else "/"
 
 
-def build_kirocrew_router(core: Core) -> APIRouter:
+def build_kirocrew_router(core: Core, dist: Path) -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/kirocrew/status", dependencies=[Depends(auth.require_session)])
@@ -76,6 +83,17 @@ def build_kirocrew_router(core: Core) -> APIRouter:
         page = _ENTER.replace("__PREFS__", _script_json(prefs)).replace("__TARGET__", _script_json(safe_next(next_)))
         response = HTMLResponse(page, headers=headers)
         auth.start_session(response)
+        return response
+
+    @router.get("/api/ui", include_in_schema=False)
+    @router.get("/api/ui/{path:path}", include_in_schema=False)
+    async def proxied_ui(request: Request, path: str = "") -> Response:
+        # Only through the API proxy, for the signed-in owner: the frame is same-origin with Kiro Crew's dashboard
+        # there, and the gateway turns its Kiro Crew session cookie into the owner's signed claim on every request
+        if await edge.principal(request) != edge.OWNER:
+            raise HTTPException(403, "only the Kiro Crew dashboard's owner opens the control room")
+        response = webindex.serve(dist, path, base=PROXY_UI, api=PROXY_API)
+        response.headers["Referrer-Policy"] = "no-referrer"
         return response
 
     @router.post("/api/agent-tools")

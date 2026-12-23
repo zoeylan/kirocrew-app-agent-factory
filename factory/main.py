@@ -9,10 +9,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 
-from . import agentapi, auth
+from . import agentapi, auth, webindex
 from .api import build_router
 from .config import ROOT
 from .core import Core
@@ -59,7 +59,7 @@ app.include_router(agentapi.build_agent_router(core))
 if core.settings.edge == "kirocrew":   # a Kiro Crew app backend (factory/kirocrew)
     from .kirocrew.routes import build_kirocrew_router
 
-    app.include_router(build_kirocrew_router(core))
+    app.include_router(build_kirocrew_router(core, DIST))
 
 if core.settings.dev:
     from .devsim import build_dev_router
@@ -71,15 +71,9 @@ if (DIST / "assets").is_dir():
 
 
 @app.get("/{path:path}", include_in_schema=False)
-async def spa(path: str, request: Request) -> FileResponse:
+async def spa(path: str, request: Request) -> Response:
     """The dashboard is a single-page app: any non-API path gets index.html (or a real file from the build)."""
     auth.check_origin(request)
     if path.startswith("api/"):
         raise HTTPException(404, "no such endpoint")
-    index = DIST / "index.html"
-    if not index.is_file():
-        raise HTTPException(503, "dashboard is not built (cd web && npm run build)")
-    target = (DIST / path).resolve()
-    if path and target.is_file() and DIST.resolve() in target.parents:
-        return FileResponse(target)
-    return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    return webindex.serve(DIST, path)
